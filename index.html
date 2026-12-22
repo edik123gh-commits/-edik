@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, user-scalable=no" />
+  <meta name="theme-color" content="#0b0618" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <title>Neon Abandoned Sector</title>
+  <style>
+    * { box-sizing: border-box; touch-action: none; user-select: none; }
+    html, body {
+      margin: 0; padding: 0; width: 100%; height: 100%;
+      overflow: hidden; background: #090514; font-family: system-ui, sans-serif;
+    }
+    canvas { display: block; width: 100vw; height: 100vh; }
+    .hud {
+      position: fixed; inset: 0; pointer-events: none;
+      display: flex; flex-direction: column; justify-content: space-between; padding: 14px;
+    }
+    .top { display: flex; justify-content: space-between; color: #e9d5ff; font-size: 13px; text-shadow: 0 0 8px #a855f7; }
+    .controls { display: flex; justify-content: space-between; align-items: flex-end; gap: 12px; }
+    .group { display: flex; gap: 10px; pointer-events: auto; }
+    button {
+      width: 64px; height: 64px; border-radius: 16px;
+      border: 1px solid rgba(192, 132, 252, .6);
+      background: rgba(24, 12, 48, .75); color: #f3e8ff;
+      font-size: 13px; font-weight: 700; backdrop-filter: blur(6px);
+    }
+    button:active { transform: scale(.95); background: rgba(168, 85, 247, .45); }
+  </style>
+</head>
+<body>
+  <canvas id="c"></canvas>
+  <div class="hud">
+    <div class="top">
+      <div id="spd">0 KM/H</div>
+      <div id="cam">КАМЕРА: ТЯНИ ЭКРАН (360°)</div>
+    </div>
+    <div class="controls">
+      <div class="group">
+        <button id="left">◀</button>
+        <button id="right">▶</button>
+      </div>
+      <div class="group">
+        <button id="brake">ТОРМОЗ</button>
+        <button id="gas">ГАЗ</button>
+      </div>
+    </div>
+  </div>
+  <script>
+    const canvas = document.getElementById('c');
+    const ctx = canvas.getContext('2d');
+    let w, h, dpr;
+    function resize() {
+      dpr = Math.min(window.devicePixelRatio || 1, 2);
+      w = canvas.width = innerWidth * dpr;
+      h = canvas.height = innerHeight * dpr;
+    }
+    addEventListener('resize', resize); resize();
+
+    const state = { x: 0, z: 0, yaw: 0, speed: 0, steer: 0, camYaw: 0, camPitch: 0.16 };
+    const keys = {};
+    addEventListener('keydown', e => keys[e.key.toLowerCase()] = true);
+    addEventListener('keyup', e => keys[e.key.toLowerCase()] = false);
+
+    let dragId = null, lastX = 0, lastY = 0;
+    canvas.addEventListener('pointerdown', e => {
+      if (e.target !== canvas) return;
+      dragId = e.pointerId; lastX = e.clientX; lastY = e.clientY;
+    });
+    canvas.addEventListener('pointermove', e => {
+      if (e.pointerId !== dragId) return;
+      state.camYaw += (e.clientX - lastX) * 0.01;
+      state.camPitch = Math.max(-0.2, Math.min(0.6, state.camPitch + (e.clientY - lastY) * 0.004));
+      lastX = e.clientX; lastY = e.clientY;
+    });
+    canvas.addEventListener('pointerup', () => dragId = null);
+
+    function bindHold(id, prop, val) {
+      const el = document.getElementById(id);
+      const on = e => { e.preventDefault(); keys[prop] = val; };
+      const off = () => keys[prop] = false;
+      el.addEventListener('pointerdown', on);
+      el.addEventListener('pointerup', off);
+      el.addEventListener('pointercancel', off);
+      el.addEventListener('pointerleave', off);
+    }
+    bindHold('left', 'l', true); bindHold('right', 'r', true);
+    bindHold('gas', 'g', true); bindHold('brake', 'b', true);
+
+    const buildings = [];
+    for (let i = 0; i < 48; i++) {
+      const side = i % 2 === 0 ? -1 : 1;
+      buildings.push({
+        x: side * (16 + (i % 5) * 11),
+        z: i * 38,
+        w: 10 + (i % 4) * 4,
+        d: 14 + (i % 3) * 6,
+        h: 22 + ((i * 13) % 45),
+        hue: i % 3 === 0 ? '#a855f7' : i % 3 === 1 ? '#ec4899' : '#38bdf8'
+      });
+    }
+
+    function project(wx, wy, wz) {
+      const totalYaw = state.yaw + state.camYaw;
+      const dx = wx - state.x;
+      const dz = wz - state.z;
+      const cosY = Math.cos(-totalYaw), sinY = Math.sin(-totalYaw);
+      const rx = dx * cosY - dz * sinY;
+      const rz = dx * sinY + dz * cosY;
+      const ry = wy - (5.5 + state.camPitch * 12);
+      if (rz <= 1.2) return null;
+      const fov = Math.min(w, h) * 0.72;
+      return {
+        x: w * 0.5 + (rx / rz) * fov,
+        y: h * 0.56 - (ry / rz) * fov,
+        s: fov / rz,
+        z: rz
+      };
+    }
+
+    function loop() {
+      const gas = keys['w'] || keys['arrowup'] || keys['g'];
+      const brk = keys['s'] || keys['arrowdown'] || keys['b'];
+      const left = keys['a'] || keys['arrowleft'] || keys['l'];
+      const right = keys['d'] || keys['arrowright'] || keys['r'];
+
+      if (gas) state.speed = Math.min(1.45, state.speed + 0.03);
+      else if (brk) state.speed = Math.max(-0.5, state.speed - 0.05);
+      else state.speed *= 0.985;
+
+      const targetSteer = (right ? 1 : 0) - (left ? 1 : 0);
+      state.steer += (targetSteer - state.steer) * 0.18;
+      state.yaw += state.steer * 0.028 * (Math.abs(state.speed) > 0.05 ? Math.sign(state.speed) : 0);
+      state.x += Math.sin(state.yaw) * state.speed;
+      state.z += Math.cos(state.yaw) * state.speed;
+
+      const sky = ctx.createLinearGradient(0, 0, 0, h * 0.6);
+      sky.addColorStop(0, '#070312');
+      sky.addColorStop(0.55, '#240b4c');
+      sky.addColorStop(1, '#581c87');
+      ctx.fillStyle = sky;
+      ctx.fillRect(0, 0, w, h);
+
+      ctx.fillStyle = '#120b24';
+      ctx.fillRect(0, h * 0.56, w, h * 0.44);
+
+      for (let i = 1; i < 45; i++) {
+        const z0 = state.z + i * 10;
+        const z1 = state.z + (i + 1) * 10;
+        const p0L = project(-9, 0, z0), p0R = project(9, 0, z0);
+        const p1L = project(-9, 0, z1), p1R = project(9, 0, z1);
+        if (p0L && p0R && p1L && p1R) {
+          ctx.fillStyle = i % 2 === 0 ? '#1b142d' : '#150f24';
+          ctx.beginPath();
+          ctx.moveTo(p0L.x, p0L.y); ctx.lineTo(p0R.x, p0R.y);
+          ctx.lineTo(p1R.x, p1R.y); ctx.lineTo(p1L.x, p1L.y);
+          ctx.closePath(); ctx.fill();
+
+          ctx.strokeStyle = '#c084fc';
+          ctx.lineWidth = Math.max(1, 2.5 * p0L.s * 0.04);
+          ctx.beginPath(); ctx.moveTo(p0L.x, p0L.y); ctx.lineTo(p1L.x, p1L.y); ctx.stroke();
+          ctx.beginPath(); ctx.moveTo(p0R.x, p0R.y); ctx.lineTo(p1R.x, p1R.y); ctx.stroke();
+        }
+      }
+
+      const drawList = buildings.map(b => {
+        let bz = b.z;
+        const span = 48 * 38;
+        while (bz - state.z < -120) bz += span;
+        while (bz - state.z > span - 120) bz -= span;
+        const base = project(b.x, 0, bz);
+        const top = project(b.x, b.h, bz);
+        return { b, bz, base, top };
+      }).filter(item => item.base && item.top).sort((a, b) => b.bz - a.bz);
+
+      for (const { b, base, top } of drawList) {
+        const bw = b.w * base.s * 0.65;
+        const bh = Math.max(6, base.y - top.y);
+        ctx.fillStyle = '#140f22';
+        ctx.fillRect(top.x - bw / 2, top.y, bw, bh);
+        ctx.strokeStyle = b.hue;
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(top.x - bw / 2, top.y, bw, bh);
+
+        ctx.fillStyle = 'rgba(244, 114, 182, 0.25)';
+        const rows = Math.min(5, Math.floor(bh / 14));
+        for (let r = 1; r <= rows; r++) {
+          const wy = top.y + (bh / (rows + 1)) * r;
+          ctx.fillRect(top.x - bw * 0.3, wy, bw * 0.6, 3);
+        }
+      }
+
+      const carW = Math.min(w, h) * 0.16;
+      const carH = carW * 0.48;
+      const cx = w * 0.5 - state.steer * 26 * dpr;
+      const cy = h * 0.78;
+      ctx.fillStyle = '#1e1035';
+      ctx.fillRect(cx - carW / 2, cy - carH / 2, carW, carH);
+      ctx.strokeStyle = '#e879f9';
+      ctx.lineWidth = 3;
+      ctx.strokeRect(cx - carW / 2, cy - carH / 2, carW, carH);
+      ctx.fillStyle = '#f43f5e';
+      ctx.fillRect(cx - carW * 0.38, cy - carH * 0.12, carW * 0.22, carH * 0.24);
+      ctx.fillRect(cx + carW * 0.16, cy - carH * 0.12, carW * 0.22, carH * 0.24);
+
+      document.getElementById('spd').textContent = `${Math.round(Math.abs(state.speed) * 140)} KM/H`;
+      requestAnimationFrame(loop);
+    }
+    loop();
+  </script>
+</body>
+</html>
